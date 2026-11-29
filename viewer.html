@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pose Viewer</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #111418;
+    --panel: #1b2027;
+    --border: #2a313b;
+    --fg: #e6e9ee;
+    --muted: #8b95a3;
+    --accent: #4cc38a;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { display: grid; grid-template-rows: 1fr auto; height: 100%; }
+
+  #viewport { position: relative; overflow: hidden; }
+  #viewport canvas { position: absolute; inset: 0; z-index: 1; display: block; width: 100%; height: 100%; }
+
+  #empty { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; text-align: center;
+    color: var(--muted); pointer-events: none; padding: 24px; }
+  #empty b { color: var(--fg); }
+
+  #badge { position: absolute; top: 12px; left: 12px; z-index: 3; background: #5a2b2b; color: #ffd6d6;
+    padding: 4px 10px; border-radius: 6px; font-size: 12px; }
+
+  #videoWrap { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: min(34%, 360px);
+    background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  #videoWrap video { display: block; width: 100%; height: auto; max-height: 50vh; }
+  /* overlay mode: video fills the viewport underneath the (transparent) 3D canvas */
+  #videoWrap.overlay { inset: 0; width: 100%; z-index: 0; border: none; border-radius: 0; }
+  #videoWrap.overlay video { width: 100%; height: 100%; max-height: none; object-fit: contain; }
+
+  #legend { position: absolute; left: 12px; bottom: 12px; z-index: 3; font-size: 12px; color: var(--muted);
+    background: rgba(17,20,24,.7); padding: 6px 10px; border-radius: 6px; }
+  #legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 4px 0 8px; vertical-align: -1px; }
+  #legend i:first-child { margin-left: 0; }
+
+  #controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 10px 14px; background: var(--panel); border-top: 1px solid var(--border); }
+  button, select, label.btn { background: #252c36; color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover, select:hover, label.btn:hover { border-color: #3a4452; }
+  button.primary { background: var(--accent); color: #07140d; border-color: var(--accent); font-weight: 600; min-width: 74px; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=file] { display: none; }
+  #scrub { flex: 1 1 240px; accent-color: var(--accent); }
+  #readout { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 150px; text-align: right; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="viewport">
+    <div id="empty"><div>Drop a <b>*_smooth.json</b> (or <b>*_cam.json</b>) file here<br>(and optionally the original video)<br><br>or use the buttons below</div></div>
+    <div id="badge" hidden>no pose detected in this frame</div>
+    <div id="legend" hidden>
+      <i style="background:#5ab0ff"></i>left
+      <i style="background:#ff8a5c"></i>right
+      <i style="background:#c9d1db"></i>torso
+      <i style="background:#c9d1db;opacity:.3"></i>low confidence / filled in
+      <span id="ghostLegend" hidden><i style="background:#ff5c5c"></i>raw tracking</span>
+    </div>
+    <div id="videoWrap" hidden><video id="video" muted playsinline loop></video></div>
+  </div>
+
+  <div id="controls">
+    <label class="btn">Load pose JSON<input id="jsonInput" type="file" accept=".json,application/json"></label>
+    <label class="btn">Load video<input id="videoInput" type="file" accept="video/*"></label>
+    <button id="play" class="primary" disabled>Play</button>
+    <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" disabled>
+    <span id="readout">0.00 s · frame 0</span>
+    <select id="mode" title="View mode">
+      <option value="body">Body-centered</option>
+      <option value="camera" disabled>Camera space</option>
+      <option value="overlay" disabled>Overlay on video</option>
+    </select>
+    <select id="source" title="Compare raw tracking with the smoothed result (needs a *_smooth.json file)">
+      <option value="smooth">Smoothed</option>
+      <option value="raw" disabled>Raw</option>
+      <option value="both" disabled>Both (raw = red ghost)</option>
+    </select>
+    <select id="speed" title="Playback speed">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+    </select>
+    <button id="resetView">Reset view</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const viewport = $('viewport');
+const video = $('video');
+
+/* ---------- state (declared first: resize() reads some of it) ---------- */
+let mode = 'body';               // 'body' | 'camera' | 'overlay'
+let source = 'smooth';           // 'smooth' | 'raw' | 'both'
+let meta = {};
+let data = null;
+let frames = [];
+let duration = 0;
+let time = 0;
+let playing = false;
+let speed = 1;
+let hasVideo = false;
+let hasCam = false;
+let hasRaw = false;
+let shownIndex = -1;
+
+/* ---------- scene ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+viewport.prepend(renderer.domElement);
+
+const BG = new THREE.Color(0x111418);
+const scene = new THREE.Scene();
+scene.background = BG;
+
+const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
+const CAM_HOME = new THREE.Vector3(0, 0.2, 3);
+camera.position.copy(CAM_HOME);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.3));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(2, 3, 4);
+scene.add(sun);
+
+// Reference grid only: in body-centered mode this is NOT the real floor or wall.
+const grid = new THREE.GridHelper(4, 16, 0x3a4350, 0x252b34);
+grid.position.y = -1;
+scene.add(grid);
+const axes = new THREE.AxesHelper(0.25);
+scene.add(axes);
+
+let camMarker = null;   // frustum of the real camera at the origin (camera-space mode)
+let trail = null;       // hip path over the whole clip, smoothed (camera-space mode)
+let rawTrail = null;    // hip path of the raw tracking (red)
+
+function fitOverlayCamera() {
+  // Make the Three.js camera match the real camera so the skeleton lines up with the video.
+  const c = meta.camera;
+  if (!c) return;
+  const vpAspect = viewport.clientWidth / viewport.clientHeight;
+  const vidAspect = c.width / c.height;
+  let fovY = 2 * Math.atan(c.height / (2 * c.focal_px));          // video fills the viewport height
+  if (vpAspect < vidAspect) {                                       // video fills the viewport width instead
+    fovY = 2 * Math.atan((c.width / (2 * c.focal_px)) / vpAspect);
+  }
+  camera.aspect = vpAspect;
+  camera.fov = THREE.MathUtils.radToDeg(fovY);
+  camera.updateProjectionMatrix();
+}
+
+function resize() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  if (mode === 'overlay') fitOverlayCamera();
+}
+new ResizeObserver(resize).observe(viewport);
+resize();
+
+/* ---------- skeleton rigs (one for the main pose, one for the raw "ghost") ---------- */
+const COLORS = { left: 0x5ab0ff, right: 0xff8a5c, mid: 0xc9d1db };
+const GHOST = 0xff5c5c;
+const DEFAULT_CONNECTIONS = [
+  [11,12],[11,13],[13,15],[12,14],[14,16],[15,17],[15,19],[15,21],[17,19],
+  [16,18],[16,20],[16,22],[18,20],[11,23],[12,24],[23,24],[23,25],[24,26],
+  [25,27],[26,28],[27,29],[28,30],[29,31],[30,32],[27,31],[28,32],
+];
+const NUM_LM = 33;
+const FIRST_BODY = 11;           // indices 0-10 are face points; we draw one head sphere instead
+const LOW_VIS = 0.5;
+
+function makeRig(ghost) {
+  const group = new THREE.Group();
+  group.visible = false;
+  scene.add(group);
+  return { group, ghost, bones: [], joints: new Array(NUM_LM).fill(null), head: null };
+}
+const rigMain = makeRig(false);
+const rigGhost = makeRig(true);
+const P = Array.from({ length: NUM_LM }, () => new THREE.Vector3());
+
+function sideColor(a, b) {
+  // MediaPipe: odd landmark index = left side, even = right side
+  const la = a % 2 === 1, lb = b % 2 === 1;
+  if (a < FIRST_BODY || b < FIRST_BODY) return COLORS.mid;
+  if (la && lb) return COLORS.left;
+  if (!la && !lb) return COLORS.right;
+  return COLORS.mid;
+}
+
+function mat(color, ghost) {
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, transparent: true, depthWrite: !ghost });
+}
+
+function buildRig(r, connections) {
+  r.group.clear();
+  r.bones = [];
+  r.joints.fill(null);
+  const g = r.ghost;
+  const boneGeo = new THREE.CylinderGeometry(g ? 0.011 : 0.018, g ? 0.011 : 0.018, 1, 10);   // unit height, scaled per frame
+  const jointGeo = new THREE.SphereGeometry(g ? 0.02 : 0.03, 14, 14);
+
+  for (const [a, b] of connections) {
+    if (a < FIRST_BODY || b < FIRST_BODY) continue;
+    const mesh = new THREE.Mesh(boneGeo, mat(g ? GHOST : sideColor(a, b), g));
+    r.group.add(mesh);
+    r.bones.push({ a, b, mesh });
+  }
+  for (let i = FIRST_BODY; i < NUM_LM; i++) {
+    const m = new THREE.Mesh(jointGeo, mat(g ? GHOST : (i % 2 === 1 ? COLORS.left : COLORS.right), g));
+    r.group.add(m);
+    r.joints[i] = m;
+  }
+  r.head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 20, 20), mat(g ? GHOST : COLORS.mid, g));
+  r.group.add(r.head);
+}
+buildRig(rigMain, DEFAULT_CONNECTIONS);
+buildRig(rigGhost, DEFAULT_CONNECTIONS);
+
+const UP = new THREE.Vector3(0, 1, 0);
+const tmp = new THREE.Vector3();
+
+// pos: 33 x [x,y,z] (body-centered or camera space), vis: 33 x [x,y,z,visibility]
+function applyPose(r, pos, vis) {
+  const base = r.ghost ? 0.45 : 1;
+  const op = (v) => (v < LOW_VIS ? 0.3 : 1) * base;
+  // MediaPipe / OpenCV axes: +y down, +z away from camera -> flip y and z for Three.js
+  for (let i = 0; i < NUM_LM; i++) P[i].set(pos[i][0], -pos[i][1], -pos[i][2]);
+
+  for (let i = FIRST_BODY; i < NUM_LM; i++) {
+    const m = r.joints[i];
+    m.position.copy(P[i]);
+    m.material.opacity = op(vis[i][3]);
+  }
+  // head: midpoint between ears, nudged toward the nose
+  r.head.position.addVectors(P[7], P[8]).multiplyScalar(0.5);
+  r.head.position.lerp(P[0], 0.15);
+  r.head.material.opacity = op(Math.min(vis[7][3], vis[8][3]));
+
+  for (const b of r.bones) {
+    tmp.subVectors(P[b.b], P[b.a]);
+    const len = tmp.length();
+    if (len < 1e-6) continue;
+    b.mesh.position.addVectors(P[b.a], P[b.b]).multiplyScalar(0.5);
+    b.mesh.scale.set(1, len, 1);
+    b.mesh.quaternion.setFromUnitVectors(UP, tmp.divideScalar(len));
+    b.mesh.material.opacity = op(Math.min(vis[b.a][3], vis[b.b][3]));
+  }
+}
+
+// Which pose to draw for a frame: 'smooth' = the file's world/cam, 'raw' = the saved raw_world/raw_cam.
+function getPose(f, which) {
+  const body = mode === 'body';
+  if (which === 'raw') {
+    if (!f.raw_world) return null;
+    const pos = body ? f.raw_world : f.raw_cam;
+    return pos ? { pos, vis: f.raw_world } : null;
+  }
+  if (!f.detected || !f.world) return null;
+  const pos = body ? f.world : f.cam;
+  return pos ? { pos, vis: f.world } : null;
+}
+
+/* ---------- camera marker + hip trails (camera-space mode) ---------- */
+function buildCamMarker() {
+  if (camMarker) { scene.remove(camMarker); camMarker.geometry.dispose(); camMarker = null; }
+  const c = meta.camera;
+  if (!c) return;
+  const d = 0.4;
+  const hw = d * c.width / (2 * c.focal_px), hh = d * c.height / (2 * c.focal_px);
+  const corners = [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]].map(([x, y]) => new THREE.Vector3(x, y, -d));
+  const origin = new THREE.Vector3();
+  const pts = [];
+  for (const k of corners) pts.push(origin, k);
+  for (let i = 0; i < 4; i++) pts.push(corners[i], corners[(i + 1) % 4]);
+  camMarker = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: 0xffffff }));
+  camMarker.visible = mode === 'camera';
+  scene.add(camMarker);
+}
+
+function makeTrail(key, color, opacity) {
+  const pts = [];
+  for (const f of frames) {
+    const h = f[key];
+    if (h) pts.push(new THREE.Vector3(h[0], -h[1], -h[2]));
+  }
+  if (pts.length < 2) return null;
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+  scene.add(line);
+  return line;
+}
+
+function buildTrails() {
+  for (const t of [trail, rawTrail]) if (t) { scene.remove(t); t.geometry.dispose(); }
+  trail = makeTrail('hip_cam', 0x4cc38a, 1);
+  rawTrail = hasRaw ? makeTrail('raw_hip_cam', 0xff5c5c, 0.6) : null;
+  updateTrailVisibility();
+}
+
+function updateTrailVisibility() {
+  const cam = mode === 'camera';
+  if (trail) trail.visible = cam && source !== 'raw';
+  if (rawTrail) rawTrail.visible = cam && source !== 'smooth';
+}
+
+/* ---------- view modes ---------- */
+const videoWrap = $('videoWrap');
+
+function firstHipDistance() {
+  const f = frames.find((x) => x.detected && x.hip_cam);
+  return f ? Math.max(1, f.hip_cam[2]) : 3;
+}
+
+function setMode(m) {
+  mode = m;
+  const overlay = m === 'overlay';
+  scene.background = overlay ? null : BG;          // transparent canvas lets the video show through
+  grid.visible = m === 'body';
+  axes.visible = !overlay;
+  if (camMarker) camMarker.visible = m === 'camera';
+  updateTrailVisibility();
+  videoWrap.classList.toggle('overlay', overlay);
+  videoWrap.hidden = !hasVideo;
+  controls.enabled = !overlay;
+
+  if (overlay) {
+    fitOverlayCamera();
+    camera.position.set(0, 0, 0);                  // the real camera is the origin, looking down -z in Three.js axes
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, -1);
+  } else {
+    camera.fov = 50;
+    camera.updateProjectionMatrix();
+    if (m === 'body') {
+      camera.position.copy(CAM_HOME);
+      controls.target.set(0, 0, 0);
+    } else {
+      const d = firstHipDistance();
+      camera.position.set(d, d * 0.4, 0);
+      controls.target.set(0, 0, -d * 0.5);
+    }
+    controls.update();
+  }
+  shownIndex = -1;
+  show(time);
+}
+
+function updateModeOptions() {
+  const sel = $('mode');
+  sel.querySelector('[value=camera]').disabled = !hasCam;
+  sel.querySelector('[value=overlay]').disabled = !(hasCam && hasVideo);
+  if (sel.options[sel.selectedIndex].disabled) { sel.value = 'body'; setMode('body'); }
+}
+$('mode').addEventListener('change', (e) => setMode(e.target.value));
+
+function setSource(s) {
+  source = s;
+  $('ghostLegend').hidden = s !== 'both';
+  updateTrailVisibility();
+  shownIndex = -1;
+  show(time);
+}
+function updateSourceOptions() {
+  const sel = $('source');
+  sel.querySelector('[value=raw]').disabled = !hasRaw;
+  sel.querySelector('[value=both]').disabled = !hasRaw;
+  sel.value = 'smooth';
+  setSource('smooth');
+}
+$('source').addEventListener('change', (e) => setSource(e.target.value));
+
+/* ---------- data + playback ---------- */
+const playBtn = $('play');
+const scrub = $('scrub');
+const readout = $('readout');
+const badge = $('badge');
+
+function frameIndexAt(t) {
+  // last frame with frame.t <= t (frames are sorted by t)
+  let lo = 0, hi = frames.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (frames[mid].t <= t) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+function missingMsg(f) {
+  if (source === 'raw') return 'no raw detection in this frame';
+  if (f.detected && mode !== 'body') return 'no camera position for this frame';
+  return 'no pose in this frame';
+}
+
+function show(t) {
+  if (!frames.length) return;
+  const k = frameIndexAt(t);
+  const f = frames[k];
+  if (k !== shownIndex) {
+    shownIndex = k;
+    const main = getPose(f, source === 'raw' ? 'raw' : 'smooth');
+    const ghost = source === 'both' ? getPose(f, 'raw') : null;
+    if (main) {
+      applyPose(rigMain, main.pos, main.vis);
+      badge.hidden = true;
+    } else {
+      badge.textContent = missingMsg(f);
+      badge.hidden = false;   // keep the previous pose on screen
+    }
+    rigGhost.group.visible = !!ghost;
+    if (ghost) applyPose(rigGhost, ghost.pos, ghost.vis);
+  }
+  scrub.value = t;
+  readout.textContent = `${t.toFixed(2)} s · frame ${f.i}`;
+}
+
+function loadData(json) {
+  if (!json || !Array.isArray(json.frames) || !json.frames.length) {
+    alert('That file does not look like a pose JSON from pose_extract.py (no "frames" array).');
+    return;
+  }
+  data = json;
+  frames = json.frames;
+  meta = json.meta || {};
+  duration = meta.fps && meta.frame_count ? meta.frame_count / meta.fps : frames[frames.length - 1].t;
+  if (Array.isArray(meta.connections)) { buildRig(rigMain, meta.connections); buildRig(rigGhost, meta.connections); }
+
+  hasCam = frames.some((f) => f.cam);
+  hasRaw = frames.some((f) => f.raw_world);
+  buildCamMarker();
+  buildTrails();
+
+  scrub.max = duration;
+  scrub.disabled = false;
+  playBtn.disabled = false;
+  $('empty').hidden = true;
+  $('legend').hidden = false;
+  rigMain.group.visible = true;
+  time = 0;
+  shownIndex = -1;
+  if (hasVideo) video.currentTime = 0;
+  setPlaying(false);
+
+  $('mode').value = 'body';
+  setMode('body');
+  updateModeOptions();
+  updateSourceOptions();
+  if (!hasCam) console.info('No camera-space data in this file; run add_translation.py to enable Camera space / Overlay.');
+  if (!hasRaw) console.info('No raw data in this file; run smooth.py to enable the Raw / Both comparison.');
+}
+
+function setPlaying(p) {
+  playing = p;
+  playBtn.textContent = p ? 'Pause' : 'Play';
+  if (hasVideo) {
+    if (p) video.play().catch(() => {}); else video.pause();
+  }
+}
+
+function seek(t) {
+  time = Math.max(0, Math.min(duration, t));
+  if (hasVideo) video.currentTime = time;
+  show(time);
+}
+
+function step(dir) {
+  if (!data) return;
+  setPlaying(false);
+  const k = Math.max(0, Math.min(frames.length - 1, frameIndexAt(time) + dir));
+  seek(frames[k].t);
+}
+
+/* ---------- UI wiring ---------- */
+playBtn.addEventListener('click', () => {
+  if (!data) return;
+  if (!playing && time >= duration - 1e-3) seek(0);
+  setPlaying(!playing);
+});
+scrub.addEventListener('input', () => { seek(parseFloat(scrub.value)); });
+$('speed').addEventListener('change', (e) => {
+  speed = parseFloat(e.target.value);
+  video.playbackRate = speed;
+});
+$('resetView').addEventListener('click', () => setMode(mode));
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLSelectElement) return;
+  if (e.code === 'Space') { e.preventDefault(); playBtn.click(); }
+  else if (e.code === 'ArrowRight') step(1);
+  else if (e.code === 'ArrowLeft') step(-1);
+});
+
+async function handleFile(file) {
+  if (!file) return;
+  const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name);
+  if (isVideo) {
+    if (video.src) URL.revokeObjectURL(video.src);
+    video.src = URL.createObjectURL(file);
+    video.playbackRate = speed;
+    hasVideo = true;
+    videoWrap.hidden = false;
+    video.addEventListener('loadedmetadata', () => { video.currentTime = time; }, { once: true });
+    updateModeOptions();
+  } else {
+    try { loadData(JSON.parse(await file.text())); }
+    catch (err) { alert('Could not read that JSON file: ' + err.message); }
+  }
+}
+$('jsonInput').addEventListener('change', (e) => handleFile(e.target.files[0]));
+$('videoInput').addEventListener('change', (e) => handleFile(e.target.files[0]));
+
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  for (const f of e.dataTransfer.files) handleFile(f);
+});
+
+/* ---------- main loop ---------- */
+let last = performance.now();
+function tick(now) {
+  const dt = (now - last) / 1000;
+  last = now;
+
+  if (data && playing) {
+    if (hasVideo) {
+      time = video.currentTime;            // video is the clock when present, so the two stay in sync
+    } else {
+      time += dt * speed;
+      if (time > duration) time = 0;       // loop
+    }
+    show(time);
+  }
+  if (mode !== 'overlay') controls.update();   // overlay camera is locked to the real camera
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
