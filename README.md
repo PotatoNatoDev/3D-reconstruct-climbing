@@ -6,6 +6,24 @@ For now everything runs locally: three Python scripts turn a video into JSON, an
 
 > **Status: early prototype.** The pipeline has been tested on synthetic data with known ground truth, but not yet on real climbing footage. Expect to tune the settings (see [Tuning the smoothing](#tuning-the-smoothing)).
 
+## New pipeline (`climb3d/`, in progress)
+
+A rewrite that works in 2D first and lifts to 3D later. Stage 1 (2D) is done:
+
+```bash
+pip install -r requirements.txt
+python -m climb3d.detect climb.mp4                 # whole-body 2D keypoints -> climb_kp2d.npz
+python -m climb3d.smooth2d climb_kp2d.npz          # Kalman + RTS smoother -> climb_kp2d_smooth.npz
+python -m climb3d.overlay climb_kp2d_smooth.npz --side-by-side   # raw vs smoothed video
+python -m tests.test_smooth2d                      # synthetic checks for the smoother
+```
+
+`smooth2d` fixes left/right limb mix-ups (Viterbi per limb pair), then runs a
+confidence-weighted constant-velocity Kalman filter with outlier gating, and an RTS
+backward pass (zero lag, bridges occlusions). It keeps a per-joint uncertainty for the
+3D stage. Each script's `--help` explains the settings. Next: contact detection, holds,
+3D. The scripts below are the old pipeline.
+
 ## How it works
 
 ```

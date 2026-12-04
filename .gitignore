@@ -1,4 +1,5 @@
 .venv
 *.mp4
 *.json
-__pycache__
+*.npz
+__pycache__/
