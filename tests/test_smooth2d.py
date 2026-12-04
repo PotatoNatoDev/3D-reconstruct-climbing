@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from climb3d.smooth2d import fix_swaps, kalman_rts
+from smooth2d import fix_swaps, kalman_rts
 
 
 def make_track(T=600, fps=30.0, seed=0):
@@ -28,8 +28,10 @@ def make_track(T=600, fps=30.0, seed=0):
 
 
 def run(z, conf, t, **kw):
+    # make_track moves more gently than real climbing, so use a lower q than the
+    # default (which is tuned on real footage)
     dt = np.diff(t, prepend=t[0])
-    return kalman_rts(z, conf, dt, **kw)
+    return kalman_rts(z, conf, dt, **{"q": 50.0, **kw})
 
 
 def test_reduces_noise():

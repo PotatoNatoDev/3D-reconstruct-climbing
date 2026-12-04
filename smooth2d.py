@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Kalman filter + RTS smoother for 2D keypoint tracks.
 
-    python -m climb3d.smooth2d climb_kp2d.npz            # -> climb_kp2d_smooth.npz
-    python -m climb3d.smooth2d climb_kp2d.npz --q 100    # follow fast moves more closely
+    python smooth2d.py climb_kp2d.npz            # -> climb_kp2d_smooth.npz
+    python smooth2d.py climb_kp2d.npz --q 500    # follow fast moves more closely
 
 Model, per joint and per image axis (x and y are independent):
     state        [position, velocity]
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import io
+import track_io
 
 
 def body_scale(kpts, scores, skel, min_conf=0.5):
@@ -104,7 +104,7 @@ def fix_swaps(z, valid, groups, step=0.1, cap=40.0, prior=5.0):
     return out
 
 
-def kalman_rts(z, conf, dt, q=50.0, sigma=0.02, min_conf=0.3, gate=16.0, reinit_steps=10,
+def kalman_rts(z, conf, dt, q=200.0, sigma=0.02, min_conf=0.3, gate=16.0, reinit_steps=10,
                v0=2.0):
     """Smooth tracks z (T, K, 2) with confidences conf (T, K) in [0, 1].
 
@@ -190,9 +190,9 @@ def kalman_rts(z, conf, dt, q=50.0, sigma=0.02, min_conf=0.3, gate=16.0, reinit_
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("input", type=Path, help="*_kp2d.npz from climb3d.detect")
+    ap.add_argument("input", type=Path, help="*_kp2d.npz from detect.py")
     ap.add_argument("-o", "--output", type=Path)
-    ap.add_argument("--q", type=float, default=50.0,
+    ap.add_argument("--q", type=float, default=200.0,
                     help="acceleration noise, torso^2/s^3. Higher = follows fast moves, less smoothing")
     ap.add_argument("--sigma", type=float, default=0.02,
                     help="detector noise at full confidence, torso lengths (default 0.02)")
@@ -208,8 +208,8 @@ def main():
                     help="blank out joints less certain than this, torso lengths")
     args = ap.parse_args()
 
-    d = io.load(args.input)
-    skel = io.skeleton_of(d)
+    d = track_io.load(args.input)
+    skel = track_io.skeleton_of(d)
     kpts, scores = d["kpts"].astype(np.float64), d["scores"].astype(np.float64)
     conf = np.clip(scores, 0.0, 1.0)
 
@@ -234,8 +234,8 @@ def main():
     pos, std = pos * scale, std * scale
 
     out = args.output or args.input.with_name(args.input.stem + "_smooth.npz")
-    meta = {k: d[k] for k in io.META_KEYS}
-    io.save(out, kpts=pos.astype(np.float32), scores=scores.astype(np.float32), frames=d["frames"],
+    meta = {k: d[k] for k in track_io.META_KEYS}
+    track_io.save(out, kpts=pos.astype(np.float32), scores=scores.astype(np.float32), frames=d["frames"],
             raw_kpts=d["kpts"], raw_scores=d["scores"], std=std.astype(np.float32), used=used,
             swapped=swapped, meas_kpts=meas.astype(np.float32), meas_scores=meas_s.astype(np.float32),
             **meta)

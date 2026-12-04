@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Draw a 2D keypoint track on top of its video.
 
-    python -m climb3d.overlay climb_kp2d_smooth.npz           # -> climb_kp2d_smooth_overlay.mp4
-    python -m climb3d.overlay climb_kp2d_smooth.npz --side-by-side
-    python -m climb3d.overlay climb_kp2d.npz                  # raw detections only
+    python overlay.py climb_kp2d_smooth.npz           # -> climb_kp2d_smooth_overlay.mp4
+    python overlay.py climb_kp2d_smooth.npz --side-by-side
+    python overlay.py climb_kp2d.npz                  # raw detections only
 
 Legend (smoothed files):
     coloured skeleton   smoothed pose (left side warm, right side cool); fades
@@ -20,7 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import io
+import track_io
 
 LEFT, RIGHT, MID = (40, 140, 255), (255, 160, 40), (220, 220, 220)  # BGR
 
@@ -59,8 +59,8 @@ def main():
     ap.add_argument("--max-width", type=int, default=1080, help="downscale output to this width per panel")
     args = ap.parse_args()
 
-    d = io.load(args.input)
-    skel = io.skeleton_of(d)
+    d = track_io.load(args.input)
+    skel = track_io.skeleton_of(d)
     smoothed = "raw_kpts" in d
     video = args.video or Path(d["video"])
     cap = cv2.VideoCapture(str(video))

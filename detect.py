@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run the RTMW whole-body 2D pose detector (rtmlib) over every frame of a video.
 
-    python -m climb3d.detect climb.mp4                       # -> climb_kp2d.npz
-    python -m climb3d.detect climb.mp4 --max-frames 300      # quick test
-    python -m climb3d.detect climb.mp4 --mode lightweight    # faster, less accurate
+    python detect.py climb.mp4                       # -> climb_kp2d.npz
+    python detect.py climb.mp4 --max-frames 300      # quick test
+    python detect.py climb.mp4 --mode lightweight    # faster, less accurate
 
 No smoothing happens here: this is the raw measurement the Kalman smoother consumes.
 If several people are detected (belayer, spotter), the climber is kept: the most
@@ -18,8 +18,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import io
-from .skeletons import WHOLEBODY
+import track_io
+from skeletons import WHOLEBODY
 
 
 class Detector:
@@ -105,7 +105,7 @@ def main():
 
     kpts, scores = np.stack(all_k), np.stack(all_s)
     found = scores.max(axis=1) > 0
-    io.save(out, kpts=kpts, scores=scores, frames=np.array(frames, np.int32),
+    track_io.save(out, kpts=kpts, scores=scores, frames=np.array(frames, np.int32),
             video=str(args.video), fps=fps, width=width, height=height,
             skeleton=det.skeleton.name, detector=det.name, stride=args.stride)
     p = np.percentile(scores[found], [5, 50, 95]) if found.any() else [0, 0, 0]

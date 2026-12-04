@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .skeletons import SKELETONS, Skeleton
+from skeletons import SKELETONS, Skeleton
 
 META_KEYS = ("video", "fps", "width", "height", "skeleton", "detector", "stride")
 

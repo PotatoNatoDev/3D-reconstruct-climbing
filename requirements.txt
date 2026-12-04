@@ -2,5 +2,3 @@ numpy
 opencv-python
 rtmlib
 onnxruntime
-# old pipeline only (pose_extract.py etc.)
-mediapipe
